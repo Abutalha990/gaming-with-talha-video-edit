@@ -9,8 +9,8 @@ Implements the HEURISTICS render pipeline in the correct order:
      and applies `subtitles` filter LAST → final.mp4
 
 Optionally builds a master SRT from the per-source transcripts + EDL
-output-timeline offsets, applies the proven force_style (2-word
-UPPERCASE chunks, Helvetica 18 Bold, MarginV=35).
+output-timeline offsets. Auto-detects Bengali: 4-word chunks, original
+casing, Noto Sans Bengali Bold. English falls back to 2-word UPPERCASE.
 
 Usage:
     python helpers/render.py <edl.json> -o final.mp4
@@ -38,14 +38,19 @@ except Exception:
         return "eq=contrast=1.03:saturation=0.98", {}
 
 
-# -------- Subtitle style (proven at 1920×1080, from HEURISTICS §5) -----------
+# -------- Subtitle style -----------
 
+# Stylish Bangla-compatible style using Noto Sans Bengali Bold.
+# White text, thick black outline, drop shadow — works for gaming/YouTube content.
 SUB_FORCE_STYLE = (
-    "FontName=Helvetica,FontSize=18,Bold=1,"
-    "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H00000000,"
-    "BorderStyle=1,Outline=2,Shadow=0,"
-    "Alignment=2,MarginV=35"
+    "FontName=Noto Sans Bengali,FontSize=22,Bold=1,"
+    "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H80000000,"
+    "BorderStyle=1,Outline=3,Shadow=1,"
+    "Alignment=2,MarginV=40,WrapStyle=1"
 )
+
+# Bengali Unicode block: U+0980–U+09FF
+_BENGALI_RE = re.compile(r"[ঀ-৿]")
 
 # -------- Helpers ------------------------------------------------------------
 
@@ -248,9 +253,10 @@ def _words_in_range(transcript: dict, t_start: float, t_end: float) -> list[dict
 def build_master_srt(edl: dict, edit_dir: Path, out_path: Path) -> None:
     """Build an output-timeline SRT from per-source transcripts.
 
-    - 2-word chunks (break on any punctuation in between)
-    - UPPERCASE text
-    - Output times computed as word.start - segment_start + segment_offset
+    - Auto-detects Bengali: uses 4-word chunks, preserves original casing.
+    - English: 2-word UPPERCASE chunks.
+    - Never breaks a word across lines (WrapStyle=1 in force_style).
+    - Output times computed as word.start - segment_start + segment_offset.
     """
     transcripts_dir = edit_dir / "transcripts"
     sources = edl["sources"]
@@ -273,7 +279,12 @@ def build_master_srt(edl: dict, edit_dir: Path, out_path: Path) -> None:
         transcript = json.loads(tr_path.read_text())
         words_in_seg = _words_in_range(transcript, seg_start, seg_end)
 
-        # Group into 2-word chunks, break on punctuation
+        # Detect language from first words of this segment
+        sample = " ".join(w.get("text", "") for w in words_in_seg[:8])
+        is_bengali = bool(_BENGALI_RE.search(sample))
+        chunk_size = 4 if is_bengali else 2
+
+        # Group into chunks, break on punctuation or chunk_size words
         chunks: list[list[dict]] = []
         current: list[dict] = []
         for w in words_in_seg:
@@ -281,9 +292,8 @@ def build_master_srt(edl: dict, edit_dir: Path, out_path: Path) -> None:
             if not text:
                 continue
             current.append(w)
-            # Break if the current text ends in punctuation or we hit 2 words
             ends_in_punct = bool(text) and text[-1] in PUNCT_BREAK
-            if len(current) >= 2 or ends_in_punct:
+            if len(current) >= chunk_size or ends_in_punct:
                 chunks.append(current)
                 current = []
         if current:
@@ -298,9 +308,9 @@ def build_master_srt(edl: dict, edit_dir: Path, out_path: Path) -> None:
                 out_end = out_start + 0.4
             text = " ".join((w.get("text") or "").strip() for w in chunk)
             text = re.sub(r"\s+", " ", text).strip()
-            # Strip trailing punctuation for cleaner uppercase look
             text = text.rstrip(",;:")
-            text = text.upper()
+            if not is_bengali:
+                text = text.upper()
             entries.append((out_start, out_end, text))
 
         seg_offset += seg_duration
